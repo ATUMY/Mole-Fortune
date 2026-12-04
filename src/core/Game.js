@@ -32,6 +32,7 @@ export class Game {
 
   #elapsedTime = 0;
   #isInitialized = false;
+  #hasInitialCameraPosition = false;
   #resizeObserver = null;
   #boundResize = null;
 
@@ -123,6 +124,7 @@ export class Game {
       this.init();
     }
 
+    this.render(this.#context);
     this.#gameLoop.start();
     this.#eventBus.emit('game:started', {
       state: this.#stateManager.getState(),
@@ -181,6 +183,10 @@ export class Game {
 
     if (this.#camera) {
       this.#camera.resize(cssWidth, cssHeight);
+      if (!this.#hasInitialCameraPosition && rect.width > 0 && rect.height > 0) {
+        this.#positionCameraForInitialView();
+        this.#hasInitialCameraPosition = true;
+      }
     }
 
     const { baseWidth, baseHeight } = this.#config.viewport;
@@ -337,10 +343,11 @@ export class Game {
   }
 
   #initializeContext() {
-    const context = this.#canvas.getContext('2d', {
-      alpha: this.#config.canvas.alpha,
-      desynchronized: this.#config.canvas.desynchronized,
-    });
+    const context =
+      this.#canvas.getContext('2d', {
+        alpha: this.#config.canvas.alpha,
+        desynchronized: this.#config.canvas.desynchronized,
+      }) || this.#canvas.getContext('2d');
 
     if (!context) {
       this.#stateManager.setState(GameState.ERROR, {
