@@ -3,6 +3,9 @@ import { EventBus } from './EventBus.js';
 import { GameLoop } from './GameLoop.js';
 import { GameState } from './GameState.js';
 import { StateManager } from './StateManager.js';
+import { Camera2D } from '../rendering/Camera2D.js';
+import { CanvasRenderer } from '../rendering/CanvasRenderer.js';
+import { World } from '../world/World.js';
 
 export class Game {
   #config;
@@ -12,6 +15,9 @@ export class Game {
   #eventBus = null;
   #stateManager = null;
   #gameLoop = null;
+  #world = null;
+  #camera = null;
+  #renderer = null;
   #systems = new Map();
 
   #viewport = {
@@ -62,6 +68,29 @@ export class Game {
 
     this.#stateManager.setState(GameState.LOADING, { reason: 'core:init' });
 
+    this.#world = new World({
+      seed: this.#config.DEFAULT_WORLD_SEED,
+      tileSize: this.#config.TILE_SIZE,
+      chunkSize: this.#config.CHUNK_SIZE,
+      generationSettings: this.#config.WORLD_GENERATION_SETTINGS,
+    });
+    this.#world.init();
+
+    this.#camera = new Camera2D({
+      x: 0,
+      y: 0,
+      zoom: this.#config.CAMERA_DEFAULT_ZOOM,
+      minZoom: this.#config.CAMERA_MIN_ZOOM,
+      maxZoom: this.#config.CAMERA_MAX_ZOOM,
+      viewportWidth: this.#config.viewport.baseWidth,
+      viewportHeight: this.#config.viewport.baseHeight,
+    });
+
+    this.#renderer = new CanvasRenderer(this.#canvas, {
+      config: this.#config,
+      context: this.#context,
+    });
+
     this.#gameLoop = new GameLoop({
       targetFps: this.#config.loop.targetFps,
       maxDeltaTime: this.#config.loop.maxDeltaTime,
@@ -73,14 +102,17 @@ export class Game {
 
     this.#attachResizeHandlers();
     this.resize();
+    this.#positionCameraForInitialView();
 
-    this.#stateManager.setState(GameState.MAIN_MENU, {
-      reason: 'prototype:ready',
+    this.#stateManager.setState(GameState.PLAYING, {
+      reason: 'world:ready',
+      seed: this.#world.getSeed(),
     });
 
     this.#isInitialized = true;
     this.#eventBus.emit('game:initialized', {
       viewport: { ...this.#viewport },
+      world: this.#world.getWorldInfo(),
     });
 
     return this;
@@ -112,6 +144,10 @@ export class Game {
     }
     this.#systems.clear();
 
+    if (this.#renderer) {
+      this.#renderer.destroy();
+    }
+
     this.#eventBus.emit('game:stopped', null);
     this.#eventBus.clearAll();
     this.#isInitialized = false;
@@ -122,7 +158,8 @@ export class Game {
       return;
     }
 
-    const host = this.#container || this.#canvas.parentElement || document.documentElement;
+    const host =
+      this.#container || this.#canvas.parentElement || document.documentElement;
     const rect = host.getBoundingClientRect();
 
     const cssWidth = Math.max(
@@ -134,15 +171,16 @@ export class Game {
       Math.round(rect.height || window.innerHeight)
     );
 
-    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const rawDpr =
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const dpr = Math.min(rawDpr, this.#config.canvas.maxDevicePixelRatio);
 
-    const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
-    const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
+    if (this.#renderer) {
+      this.#renderer.resize(cssWidth, cssHeight);
+    }
 
-    if (this.#canvas.width !== pixelWidth || this.#canvas.height !== pixelHeight) {
-      this.#canvas.width = pixelWidth;
-      this.#canvas.height = pixelHeight;
+    if (this.#camera) {
+      this.#camera.resize(cssWidth, cssHeight);
     }
 
     const { baseWidth, baseHeight } = this.#config.viewport;
@@ -160,12 +198,6 @@ export class Game {
       isLandscape: cssWidth >= cssHeight,
     };
 
-    this.#context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.#context.imageSmoothingEnabled = this.#config.canvas.imageSmoothingEnabled;
-    if (this.#config.canvas.imageSmoothingQuality) {
-      this.#context.imageSmoothingQuality = this.#config.canvas.imageSmoothingQuality;
-    }
-
     if (this.#eventBus) {
       this.#eventBus.emit('viewport:resize', { ...this.#viewport });
     }
@@ -173,6 +205,10 @@ export class Game {
 
   update(deltaTime) {
     this.#elapsedTime += deltaTime;
+
+    if (this.#world) {
+      this.#world.update(deltaTime);
+    }
 
     for (const system of this.#systems.values()) {
       if (typeof system.update === 'function') {
@@ -186,32 +222,34 @@ export class Game {
       return;
     }
 
-    const { width, height, dpr, scale, offsetX, offsetY } = this.#viewport;
-    const { baseWidth, baseHeight } = this.#config.viewport;
-
-    context.save();
-    context.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    this.#renderBackground(context, width, height);
-
-    context.save();
-    context.translate(offsetX, offsetY);
-    context.scale(scale, scale);
-
-    this.#renderPrototypeScreen(context, baseWidth, baseHeight);
-
-    for (const system of this.#systems.values()) {
-      if (typeof system.render === 'function') {
-        system.render(context, {
-          baseWidth,
-          baseHeight,
-          viewport: this.#viewport,
-        });
-      }
+    if (this.#renderer && this.#world && this.#camera) {
+      this.#renderer.clear();
+      this.#renderer.render(this.#world, this.#camera);
     }
 
-    context.restore();
-    context.restore();
+    const { dpr, scale, offsetX, offsetY } = this.#viewport;
+    const { baseWidth, baseHeight } = this.#config.viewport;
+
+    if (this.#systems.size > 0) {
+      context.save();
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      context.translate(offsetX, offsetY);
+      context.scale(scale, scale);
+
+      for (const system of this.#systems.values()) {
+        if (typeof system.render === 'function') {
+          system.render(context, {
+            baseWidth,
+            baseHeight,
+            viewport: this.#viewport,
+            camera: this.#camera,
+            world: this.#world,
+          });
+        }
+      }
+
+      context.restore();
+    }
   }
 
   registerSystem(name, system) {
@@ -231,6 +269,9 @@ export class Game {
         eventBus: this.#eventBus,
         stateManager: this.#stateManager,
         gameLoop: this.#gameLoop,
+        world: this.#world,
+        camera: this.#camera,
+        renderer: this.#renderer,
       });
     }
 
@@ -249,8 +290,32 @@ export class Game {
     return this.#gameLoop;
   }
 
+  getWorld() {
+    return this.#world;
+  }
+
+  getCamera() {
+    return this.#camera;
+  }
+
+  getRenderer() {
+    return this.#renderer;
+  }
+
   getViewport() {
     return { ...this.#viewport };
+  }
+
+  #positionCameraForInitialView() {
+    if (!this.#camera) {
+      return;
+    }
+
+    // Place the ground surface around ~24% from the top so sky, topsoil,
+    // upper strata, rock layers, and early mineral pockets are all visible.
+    const visibleHeight = this.#camera.viewportHeight / this.#camera.zoom;
+    const initialCameraY = Math.round(visibleHeight * 0.26);
+    this.#camera.setPosition(0, initialCameraY);
   }
 
   #resolveDomTargets() {
@@ -309,101 +374,6 @@ export class Game {
       this.#resizeObserver.disconnect();
       this.#resizeObserver = null;
     }
-  }
-
-  #renderBackground(context, width, height) {
-    const { palette } = this.#config;
-
-    const bgGradient = context.createLinearGradient(0, 0, 0, height);
-    bgGradient.addColorStop(0, palette.bgDeep);
-    bgGradient.addColorStop(0.52, palette.bgMid);
-    bgGradient.addColorStop(1, palette.bgDeep);
-
-    context.fillStyle = bgGradient;
-    context.fillRect(0, 0, width, height);
-
-    const pulse = 0.92 + Math.sin(this.#elapsedTime * 0.9) * 0.08;
-    const glowRadius = Math.max(width, height) * 0.52 * pulse;
-    const radialGlow = context.createRadialGradient(
-      width * 0.5,
-      height * 0.48,
-      0,
-      width * 0.5,
-      height * 0.48,
-      glowRadius
-    );
-    radialGlow.addColorStop(0, palette.glowCenter);
-    radialGlow.addColorStop(1, 'rgba(8, 21, 15, 0)');
-
-    context.fillStyle = radialGlow;
-    context.fillRect(0, 0, width, height);
-  }
-
-  #renderPrototypeScreen(context, baseWidth, baseHeight) {
-    const { app, palette } = this.#config;
-    const centerX = baseWidth / 2;
-    const centerY = baseHeight / 2;
-
-    // Subtle organic contour arcs to evoke natural depth without characters or gameplay elements.
-    context.save();
-    context.strokeStyle = palette.contourStroke;
-    context.lineWidth = 1.5;
-
-    const drift = Math.sin(this.#elapsedTime * 0.65) * 6;
-    const radii = [210, 310, 420];
-    for (let i = 0; i < radii.length; i += 1) {
-      const r = radii[i] + drift * (i === 1 ? -0.6 : 0.4);
-      context.beginPath();
-      context.ellipse(centerX, centerY, r * 1.45, r * 0.72, 0, 0, Math.PI * 2);
-      context.stroke();
-    }
-    context.restore();
-
-    // Minimal hairline frame inside the logical landscape canvas.
-    const margin = 36;
-    context.save();
-    context.strokeStyle = palette.frameStroke;
-    context.lineWidth = 1;
-    context.strokeRect(
-      margin,
-      margin,
-      baseWidth - margin * 2,
-      baseHeight - margin * 2
-    );
-    context.restore();
-
-    // Main title: Mole & Fortune
-    context.save();
-    context.textAlign = 'center';
-    context.textBaseline = 'middle';
-
-    context.fillStyle = palette.titleText;
-    context.font = '600 76px Georgia, "Times New Roman", serif';
-    context.shadowColor = 'rgba(0, 0, 0, 0.45)';
-    context.shadowBlur = 18;
-    context.shadowOffsetY = 4;
-    context.fillText(app.name, centerX, centerY - 22);
-
-    // Thin natural divider line
-    context.shadowColor = 'transparent';
-    context.shadowBlur = 0;
-    context.shadowOffsetY = 0;
-    context.strokeStyle = palette.accentLine;
-    context.globalAlpha = 0.55;
-    context.lineWidth = 1.5;
-    context.beginPath();
-    context.moveTo(centerX - 88, centerY + 26);
-    context.lineTo(centerX + 88, centerY + 26);
-    context.stroke();
-
-    // Subtitle: Prototype
-    context.globalAlpha = 1;
-    context.fillStyle = palette.subtitleText;
-    context.font =
-      '500 22px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    context.fillText(app.subtitle, centerX, centerY + 58);
-
-    context.restore();
   }
 }
 
