@@ -1,0 +1,16 @@
+{
+  "name": "mole-and-fortune",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --port=3000 --host=0.0.0.0",
+    "lint": "sh -c 'for f in vite.config.js src/main.js src/core/*.js; do node --check \"$f\" || exit 1; done'"
+  },
+  "devDependencies": {
+    "vite": "^8.3.0"
+  }
+}
+
